@@ -91,6 +91,13 @@ Run the deterministic scheduling/recovery tests without starting the game or a
 database: `sh tests/run-game-loop-timing.sh`. Set
 `TIMING_TEST_CXXFLAGS=-fsanitize=address,undefined` to run with sanitizers.
 
+The shared `dbContext` is created once and never replaced, because background
+threads use it without a lock; a reconnect only replaces `gameDatabase`. The two
+script monitor threads reconnect on their own, retrying every five seconds and
+logging each outage once. `sh tests/run-database-reconnect.sh` runs that code
+through a simulated outage under AddressSanitizer and ThreadSanitizer, with no
+game or database needed.
+
 ## Pathfinding and performance counters
 
 The four native path searches share a BFS implementation with reusable queue

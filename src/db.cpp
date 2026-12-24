@@ -421,10 +421,15 @@ void SetupMySQL( bool crash_on_failure )
 
 	try
 	{
-		dbContext = sql::createContext(hostname, username, password, dbname);
-		gameDatabase = dbContext->createConnection();
+		// Background threads use dbContext without a lock, so it must never be
+		// replaced once they are running. It only holds the settings above, which
+		// do not change; a reconnect needs a new connection, not a new context.
+		if(!dbContext) {
+			dbContext = sql::createContext(hostname, username, password, dbname);
+			game->setContext(dbContext);
+		}
 
-		game->setContext(dbContext);
+		gameDatabase = dbContext->createConnection();
 		game->setConnection(gameDatabase);
 	}
 	catch (sql::ConnectionException &e) {

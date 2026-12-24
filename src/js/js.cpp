@@ -261,10 +261,21 @@ void JSManager::monitorScriptImportTable(sql::Connection connection, bool contin
 		queryString = queryBuffer.str();
 	}
 
+	bool databaseUnavailable = false;
+
 	while(this->scriptImportThreadRunning || !continuous)
 	{
 		try
 		{
+			// The background thread owns its connection, so nothing else will
+			// replace it after MySQL restarts.
+			if(continuous && !connection->isConnected())
+			{
+				connection = dbContext->createConnection();
+				databaseUnavailable = false;
+				Log("Script import monitor reconnected to the database.");
+			}
+
 			sql::Query query;
 			sql::Row row;
 			std::vector<unsigned long long> idDeleteQueue;
@@ -314,6 +325,13 @@ void JSManager::monitorScriptImportTable(sql::Connection connection, bool contin
 		catch(sql::QueryException &queryException)
 		{
 			MudLog(BRF, LVL_APPR, TRUE, "Error while fetching from scriptImportQueue: %s", queryException.getMessage().c_str());
+		}
+		catch(sql::ConnectionException &connectionException)
+		{
+			// Report each outage once, not on every retry.
+			if(!databaseUnavailable)
+				Log("Script import monitor cannot reach the database: %s", connectionException.getMessage().c_str());
+			databaseUnavailable = true;
 		}
 		catch(std::exception &e)
 		{
@@ -554,11 +572,22 @@ void JSManager::heartbeat()
 
 void JSManager::monitorFileModifications(bool continuous, bool useMainDatabaseConnection)
 {
+	bool databaseUnavailable = false;
+
 	while(monitorFileModificationsThreadRunning || !continuous)
 	{
+		std::chrono::seconds delay(1);
+
 		try
 		{
 			sql::Connection connection = useMainDatabaseConnection ? gameDatabase : dbContext->createConnection();
+
+			if(databaseUnavailable)
+			{
+				databaseUnavailable = false;
+				Log("Script file monitor reconnected to the database.");
+			}
+
 			sql::BatchInsertStatement batchInsertStatement(connection, "scriptImportQueue", 3000);
 
 			batchInsertStatement.addField("file_path");
@@ -578,20 +607,27 @@ void JSManager::monitorFileModifications(bool continuous, bool useMainDatabaseCo
 				std::lock_guard<std::mutex> lock(monitorFilesystemRunOnceMutex);
 				monitorFilesystemRunOnce = true;
 			}
-
-			if(!continuous)
-				break;
-
-			std::this_thread::sleep_for(std::chrono::seconds(1));
 		}
 		catch(sql::QueryException &queryException)
 		{
 			MudLog(BRF, LVL_BUILDER, TRUE, "Error importing scripts: %s", queryException.getMessage().c_str());
+			delay = std::chrono::seconds(5);
 		}
 		catch(sql::ConnectionException &connectionException)
 		{
-			MudLog(BRF, LVL_BUILDER, TRUE, "Error importing scripts: %s", connectionException.getMessage().c_str());
+			// Report each outage once, not on every retry.
+			if(!databaseUnavailable)
+				Log("Script file monitor cannot reach the database: %s", connectionException.getMessage().c_str());
+			databaseUnavailable = true;
+			delay = std::chrono::seconds(5);
 		}
+
+		if(!continuous)
+			break;
+
+		// Wait after failures too. Retrying a refused connection without a delay
+		// spins thousands of times per second.
+		std::this_thread::sleep_for(delay);
 	}
 }
 
