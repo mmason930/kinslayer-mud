@@ -535,7 +535,7 @@ void Config::saveRebootCountAsync()
 			sql::Connection connection = dbContext->createConnection();
 			saveRebootCount(connection);
 		}
-		catch (sql::QueryException &e) {
+		catch (sql::Exception &e) { // Includes failed connections; escaping would end the game.
 			e.report();
 			MudLog(BRF, LVL_IMPL, TRUE, "Failed to save reboot count: %s", e.message.c_str());
 		}

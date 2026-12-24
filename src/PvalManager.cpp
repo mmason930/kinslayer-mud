@@ -41,13 +41,13 @@ void PvalManager::boot()
 
 	// Spin up a background thread to clean up orphaned pvals
 	std::thread cleanupThread([] {
-		sql::Connection cleanupConn = dbContext->createConnection();
 		try {
+			sql::Connection cleanupConn = dbContext->createConnection();
 			cleanupConn->sendRawQuery(
 				"DELETE FROM pvals WHERE owner_type='O' AND owner_id NOT IN(SELECT id FROM objects)");
 			cleanupConn->sendRawQuery(
 				"DELETE FROM pvals WHERE owner_type='C' AND owner_id NOT IN(SELECT user_id FROM users)");
-		} catch (sql::QueryException &e) {
+		} catch (sql::Exception &e) { // Includes failed connections; escaping would end the game.
 			Log("PvalManager: orphaned pval cleanup failed: %s", e.getMessage().c_str());
 		}
 	});
