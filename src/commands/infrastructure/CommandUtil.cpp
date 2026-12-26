@@ -116,6 +116,7 @@ CommandUtil::CommandUtil()
 	addCommand(new CommandInfo("group", "gr", POS_RESTING, do_group, 1, 0, 0.0, 0));
 	addCommand(new CommandInfo("grant", "gra", POS_DEAD, do_grant, 0, 0, 0.0, 0));
 	addCommand(new CommandInfo("grab", "gra", POS_RESTING, do_grab, 0, 0, 0.0, 0));
+	addCommand(new CommandInfo("gtalk", "gt", POS_RESTING, std::bind(&GuildUtil::guildTalkCommandHandler, GuildUtil::get(), std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4), 0, 0, 0.0, 0));
 	addCommand(new CommandInfo("guilds", "gu", POS_RESTING, std::bind(&GuildUtil::guildsCommandHandler, GuildUtil::get(), std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4), 0, 0, 0.0, 0));
 	
 	addCommand(new CommandInfo("hamstring", "ham", POS_FIGHTING, do_hamstring, 1, 0, 4.2f, 0));

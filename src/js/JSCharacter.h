@@ -130,6 +130,9 @@ FLUSSPFERD_CLASS_DESCRIPTION(
 		("linkless", getter, getLinkless)
 		("age", getter, getAge)
 		("createdDatetime", getter, getCreatedDatetime)
+		("guildId", getter, getGuildId)
+		("guildName", getter, getGuildName)
+		("guildRankName", getter, getGuildRankName)
 
         // read-write properties
 	("invis", getter_setter, (getInvis, setInvis))
@@ -397,6 +400,9 @@ public:
 	flusspferd::value getPlaguedBy();
 	int getExperienceToLevel();
 	int getLegend();
+	int getGuildId();
+	flusspferd::string getGuildName();
+	flusspferd::string getGuildRankName();
 	int getPlayingDays();
 	int getPlayingHours();
 	int getPlayerDeaths();

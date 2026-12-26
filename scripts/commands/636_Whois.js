@@ -180,6 +180,12 @@ let script636 = function(self, actor, here, args, extra) {
 		}
 		if (manorOwner === true)
 			disp += "\n";
+		let guildResult = sqlQuery("SELECT guild.name AS guild_name, guildRank.name AS rank_name FROM userGuild JOIN guild ON guild.id = userGuild.guild_id LEFT JOIN guildRank ON guildRank.id = userGuild.guild_rank_id AND guildRank.status = 0 WHERE userGuild.user_id = "+parseInt(id)+" AND userGuild.status = 0 AND guild.status = 0;");
+		if ( guildResult.hasNextRow && (!isIncog || actor.level >= 100) ) {
+			let gRow = guildResult.getRow;
+			let guildRankName = gRow.get("rank_name");
+			disp += "\n" + cyn + name + " is a member of the Guild " + gRow.get("guild_name") + (guildRankName ? ", with the rank of " + guildRankName : "") + "." + nrm;
+		}
 		disp += "\n" + cyn + name + " was created on " + createdDatetime.strftime("%B %d, %Y") + "." + nrm;
 
 		if(level < 100 || actor.level >= level)

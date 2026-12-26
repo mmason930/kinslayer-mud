@@ -19,6 +19,7 @@ protected:
 	DateTime statusLastModifiedDatetime;
 	int createdByUserId;
 	int race;
+	std::string description;
 
 public:
 
@@ -39,6 +40,9 @@ public:
 
 	int getRace() const;
 	void setRace(int race);
+
+	std::string getDescription() const;
+	void setDescription(const std::string &description);
 };
 
 #endif

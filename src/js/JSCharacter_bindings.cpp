@@ -1173,6 +1173,25 @@ void RegisterJSCharacterBindings() {
         return true;
     };
 
+    // --- Guild membership ---
+    g_class_registry["JSCharacter"].getters["guildId"] = [](void *ptr, JSContext *cx, JS::MutableHandleValue vp) -> bool {
+        JSCharacter *self = static_cast<JSCharacter*>(ptr);
+        if (self) vp.set(to_jsval(cx, self->getGuildId())); else vp.setUndefined();
+        return true;
+    };
+
+    g_class_registry["JSCharacter"].getters["guildName"] = [](void *ptr, JSContext *cx, JS::MutableHandleValue vp) -> bool {
+        JSCharacter *self = static_cast<JSCharacter*>(ptr);
+        if (self) vp.set(to_jsval(cx, self->getGuildName())); else vp.setUndefined();
+        return true;
+    };
+
+    g_class_registry["JSCharacter"].getters["guildRankName"] = [](void *ptr, JSContext *cx, JS::MutableHandleValue vp) -> bool {
+        JSCharacter *self = static_cast<JSCharacter*>(ptr);
+        if (self) vp.set(to_jsval(cx, self->getGuildRankName())); else vp.setUndefined();
+        return true;
+    };
+
     // --- Missing setters (int parameter) ---
     g_class_registry["JSCharacter"].setters["invis"] = [](void *ptr, JSContext *cx, JS::HandleValue val) -> bool {
         JSCharacter *self = static_cast<JSCharacter*>(ptr);

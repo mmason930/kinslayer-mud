@@ -45,6 +45,7 @@ public:
 	static GuildApplicationStatus *reviewing;
 	static GuildApplicationStatus *approved;
 	static GuildApplicationStatus *denied;
+	static GuildApplicationStatus *withdrawn;
 };
 
 #endif

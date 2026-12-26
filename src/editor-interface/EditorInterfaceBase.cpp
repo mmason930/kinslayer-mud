@@ -70,8 +70,11 @@ EditorInterfaceMenu *EditorInterfaceBase::createValueInputMenu(
 			std::optional<std::string> errorMessage = validationOperation(i->input);
 
 			if(errorMessage.has_value())
+			{//Keep the menu open and ask again; an invalid value must never be stored.
 				i->send("%s\r\n", errorMessage.value().c_str());
-			
+				return i->print();
+			}
+
 			dataSetOperation(i);
 
 			return i->popAndDisplay();
