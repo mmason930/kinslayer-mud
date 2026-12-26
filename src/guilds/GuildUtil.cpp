@@ -4,6 +4,14 @@
 #include "../dbutils/StoreDataObjectSQLBuilder.h"
 #include "../EntityType.h"
 #include "../CharacterUtil.h"
+#include "../structs.h"
+#include "../utils.h"
+#include "../comm.h"
+#include "../screen.h"
+#include "../interpreter.h"
+#include "../db.h"
+#include "../Descriptor.h"
+#include "../rooms/Room.h"
 
 #include "GuildUtil.h"
 #include "Guild.h"
@@ -14,6 +22,8 @@
 #include "GuildJoinApplicationStatus.h"
 #include "GuildRank.h"
 #include "GuildRankRole.h"
+
+extern Descriptor *descriptor_list;
 
 GuildUtil *GuildUtil::self = nullptr;
 
@@ -55,6 +65,7 @@ GuildUtil *GuildUtil::get()
 void GuildUtil::destroy()
 {
 	delete self;
+	self = nullptr;
 }
 
 Guild *GuildUtil::getGuild(const sql::Row row) const
@@ -68,6 +79,7 @@ Guild *GuildUtil::getGuild(const sql::Row row) const
 	guild->setStatus(GuildStatus::getEnumByValue(row.getInt("status")));
 	guild->setStatusLastModifiedDatetime(DateTime(row.getTimestamp("status_last_modified_datetime")));
 	guild->setRace(row.getInt("race"));
+	guild->setDescription(row.getNullableString("description").value_or(""));
 	
 	return guild;
 }
@@ -77,13 +89,13 @@ void GuildUtil::putGuild(sql::Connection connection, Guild *guild) const
 	auto builder = std::unique_ptr<StoreDataObjectSQLBuilder>(new StoreDataObjectSQLBuilder(connection, "guild"));
 
 	builder
-		->put("id", guild->getId())
 		->put("name", guild->getName())
 		->put("created_datetime", guild->getCreatedDatetime())
 		->put("created_by_user_id", guild->getCreatedByUserId())
 		->put("status", guild->getStatus())
 		->put("status_last_modified_datetime", guild->getStatusLastModifiedDatetime())
-		->put("race", guild->getRace());
+		->put("race", guild->getRace())
+		->put("description", guild->getDescription());
 	
 	builder->execute(*guild);
 }
@@ -198,6 +210,80 @@ void GuildUtil::denyGuildApplication(sql::Connection connection, int guildApplic
 	guildApplication->setStatus(GuildApplicationStatus::denied);
 	
 	putGuildApplication(connection, guildApplication);
+
+	refundGuildApplication(connection, guildApplication);
+
+	notifyUser(
+		guildApplication->getSubmittedByUserId(),
+		std::string("Your application to create the Guild `") + guildApplication->getGuildName() + "` has been denied: " + deniedReason
+	);
+}
+
+//The applicant takes back an application that is still open.
+void GuildUtil::withdrawGuildApplication(sql::Connection connection, int guildApplicationId)
+{
+	GuildApplication *guildApplication = getGuildApplication(guildApplicationId);
+
+	if(guildApplication == nullptr || guildApplication->getStatus()->getApplicationClosed())
+		return;
+
+	guildApplication->setCompletedDatetime(DateTime());
+	guildApplication->setStatus(GuildApplicationStatus::withdrawn);
+
+	putGuildApplication(connection, guildApplication);
+
+	refundGuildApplication(connection, guildApplication);
+}
+
+//Give back what was charged for an application that did not become a Guild.
+void GuildUtil::refundGuildApplication(sql::Connection connection, GuildApplication *guildApplication)
+{
+	int coppers = guildApplication->getCoppersCharged();
+	int userId = guildApplication->getSubmittedByUserId();
+
+	if(coppers <= 0)
+		return;
+
+	Character *target = CharacterUtil::getOnlineCharacterById(userId);
+
+	if(target != nullptr)
+	{//In the game: the gold is written when the character is next saved.
+		target->points.gold += coppers;
+	}
+	else
+	{
+		//Not in the game. A character that is loaded but sitting at a menu would
+		//overwrite the stored amount when it next saves, so keep it in step too.
+		for(Descriptor *d = descriptor_list;d;d = d->next)
+		{
+			if(d->character && !d->character->IsPurged() && d->character->player.idnum == userId)
+				d->character->points.gold += coppers;
+		}
+
+		std::stringstream sql;
+		sql << "UPDATE users SET gold = gold + " << coppers << " WHERE user_id = " << userId;
+		connection->sendRawQuery(sql.str());
+	}
+
+	notifyUser(userId, std::string("You have been refunded ") + MiscUtil::toString(coppers) + " coppers for your Guild application.");
+}
+
+//True if an active Guild or an open application already uses this name.
+bool GuildUtil::isGuildNameTaken(const std::string &guildName) const
+{
+	for(auto iter : guildMap)
+	{
+		if(iter.second->getStatus() == GuildStatus::active && !str_cmp(iter.second->getName(), guildName))
+			return true;
+	}
+
+	for(auto iter : guildApplicationMap)
+	{
+		if(!iter.second->getStatus()->getApplicationClosed() && !str_cmp(iter.second->getGuildName(), guildName))
+			return true;
+	}
+
+	return false;
 }
 
 //Perform approval for Guild application.
@@ -232,8 +318,13 @@ Guild *GuildUtil::createGuild(sql::Connection connection, int guildApplicationId
 	guild->setStatus(GuildStatus::active);
 	guild->setStatusLastModifiedDatetime(guildApplication->getCompletedDatetime().value());
 	guild->setRace(guildApplication->getSubmittedByUserRace());
+	guild->setDescription(guildApplication->getGuildDescription());
 
 	putGuild(connection, guild);
+
+	//Record on the application which Guild it became.
+	guildApplication->setGuildId(guild->getId());
+	putGuildApplication(connection, guildApplication);
 
 	return guildMap[guild->getId()] = guild;
 }
@@ -243,12 +334,31 @@ void GuildUtil::initNewlyCreatedGuild(sql::Connection connection, int guildAppli
 {
 	Guild *guild = guildMap[guildId];
 
-	this->addCharacterToGuild(connection, guildId, guild->getCreatedByUserId(), true);
+	UserGuild *founderUserGuild = this->addCharacterToGuild(connection, guildId, guild->getCreatedByUserId(), true);
+
+	//The founder starts with a rank holding every privilege. Without it nobody could manage the Guild.
+	GuildRank leaderRank;
+	std::set<int> leaderPrivilegeIds;
+
+	leaderRank.setGuildId(guildId);
+	leaderRank.setName("Leader");
+	leaderRank.setCreatedDatetime(DateTime());
+	leaderRank.setStatus(GuildRankStatus::active);
+
+	for(auto privilegeIter = GuildPrivilege::getStartIterator();privilegeIter != GuildPrivilege::getEndIterator();++privilegeIter)
+		leaderPrivilegeIds.insert((*privilegeIter)->getValue());
+
+	GuildRank *storedLeaderRank = this->saveGuildRank(connection, leaderRank, leaderPrivilegeIds, guild->getCreatedByUserId());
+
+	this->setUserGuildRank(connection, founderUserGuild->getId(), storedLeaderRank->getId());
 
 	//Put all players with approved signatures into the Guild.
 
 	for(auto approvedSignature : this->getGuildApplicationSignaturesByGuildApplicationId(guildApplicationId, {GuildApplicationSignatureStatus::approved}))
 	{
+		if(!this->getActiveUserGuildsByUserId(approvedSignature->getUserId()).empty())
+			continue;//The founder, or somebody who is in a Guild already.
+
 		this->addCharacterToGuild(connection, guildId, approvedSignature->getUserId(), true);
 	}
 }
@@ -295,7 +405,7 @@ void GuildUtil::loadUserGuildsFromDatabase(sql::Connection connection)
 	this->userGuildMap = QueryUtil::get()->loadDataObjectMapFromDatabase<UserGuild *, int>(
 		connection,
 		"userGuild",
-		std::bind(&GuildUtil::getUserGuild, this, std::placeholders::_1),
+		[=, this](const sql::Row row) -> UserGuild* { return this->getUserGuild(row); },
 		[](UserGuild *userGuild) -> int { return userGuild->getId(); }
 	);
 
@@ -359,9 +469,9 @@ std::vector<UserGuild *> GuildUtil::getActiveUserGuildsByUserId(int userId) cons
 
 std::vector<UserGuild *> GuildUtil::getActiveUserGuildsByGuildId(int guildId) const
 {
-	auto iter = userIdToUserGuildsMap.find(guildId);
+	auto iter = guildIdToUserGuildsMap.find(guildId);
 
-	if(iter == userIdToUserGuildsMap.end())
+	if(iter == guildIdToUserGuildsMap.end())
 		return {};
 
 	std::vector<UserGuild*> userGuildList = *(iter->second);
@@ -378,17 +488,187 @@ std::vector<UserGuild *> GuildUtil::getActiveUserGuildsByGuildId(int guildId) co
 	return userGuildListFinal;
 }
 
+UserGuild *GuildUtil::getUserGuild(int userGuildId) const
+{
+	auto iter = userGuildMap.find(userGuildId);
+
+	return iter == userGuildMap.end() ? nullptr : iter->second;
+}
+
+//End a membership with the given status. A Guild left with no members is abandoned.
+void GuildUtil::endGuildMembership(sql::Connection connection, int userGuildId, UserGuildStatus *status)
+{
+	auto userGuild = getUserGuild(userGuildId);
+
+	if(userGuild == nullptr || !userGuild->getStatus()->getIsActive())
+		return;
+
+	userGuild->setStatus(status);
+	userGuild->setStatusLastModifiedDatetime(DateTime());
+
+	putUserGuild(connection, userGuild);
+
+	Guild *guild = getGuild(userGuild->getGuildId());
+
+	if(guild != nullptr && guild->getStatus() == GuildStatus::active && getActiveUserGuildsByGuildId(guild->getId()).empty())
+		abandonGuild(connection, guild->getId());
+}
+
+//A member is removed by somebody else.
 void GuildUtil::removeUserFromGuild(sql::Connection connection, int userGuildId)
 {
-	auto userGuild = userGuildMap[userGuildId];
+	auto userGuild = getUserGuild(userGuildId);
 
-	userGuild->setStatus(UserGuildStatus::removed);
-	userGuild->setStatusLastModifiedDatetime(DateTime());
+	if(userGuild == nullptr || !userGuild->getStatus()->getIsActive())
+		return;
+
+	Guild *guild = getGuild(userGuild->getGuildId());
+	int userId = userGuild->getUserId();
+
+	endGuildMembership(connection, userGuildId, UserGuildStatus::removed);
+
+	if(guild != nullptr)
+		notifyUser(userId, std::string("You have been removed from the Guild `") + guild->getName() + "`.");
+}
+
+//A member leaves of their own accord.
+void GuildUtil::leaveGuild(sql::Connection connection, int userGuildId)
+{
+	endGuildMembership(connection, userGuildId, UserGuildStatus::quit);
+}
+
+//Close a Guild: every member is removed and every waiting join application is denied.
+void GuildUtil::abandonGuild(sql::Connection connection, int guildId)
+{
+	Guild *guild = getGuild(guildId);
+
+	if(guild == nullptr || guild->getStatus() != GuildStatus::active)
+		return;
+
+	DateTime referenceDatetime;
+
+	guild->setStatus(GuildStatus::abandoned);
+	guild->setStatusLastModifiedDatetime(referenceDatetime);
+
+	putGuild(connection, guild);
+
+	for(auto userGuild : getActiveUserGuildsByGuildId(guildId))
+	{
+		userGuild->setStatus(UserGuildStatus::removed);
+		userGuild->setStatusLastModifiedDatetime(referenceDatetime);
+
+		putUserGuild(connection, userGuild);
+
+		notifyUser(userGuild->getUserId(), std::string("The Guild `") + guild->getName() + "` has been disbanded.");
+	}
+
+	for(auto application : getGuildJoinApplications(std::optional<int>(), guildId, {GuildJoinApplicationStatus::reviewing}))
+	{
+		application->setStatus(GuildJoinApplicationStatus::denied);
+		application->setStatusLastModifiedDatetime(referenceDatetime);
+		application->setMessageFromGuild(std::string("The Guild was disbanded."));
+
+		putGuildJoinApplication(connection, application);
+
+		notifyUser(application->getUserId(), std::string("Your application to join the Guild `") + guild->getName() + "` was closed because the Guild has been disbanded.");
+	}
+}
+
+void GuildUtil::setGuildDescription(sql::Connection connection, int guildId, const std::string &description)
+{
+	Guild *guild = getGuild(guildId);
+
+	if(guild == nullptr)
+		return;
+
+	guild->setDescription(description);
+
+	putGuild(connection, guild);
+}
+
+//The active Guild this player belongs to, if any.
+Guild *GuildUtil::getActiveGuildByUserId(int userId) const
+{
+	for(auto userGuild : getActiveUserGuildsByUserId(userId))
+	{
+		Guild *guild = getGuild(userGuild->getGuildId());
+
+		if(guild != nullptr && guild->getStatus() == GuildStatus::active)
+			return guild;
+	}
+
+	return nullptr;
+}
+
+//This player's active membership of the given Guild, if any.
+UserGuild *GuildUtil::getActiveUserGuild(int guildId, int userId) const
+{
+	for(auto userGuild : getActiveUserGuildsByUserId(userId))
+	{
+		if(userGuild->getGuildId() == guildId)
+			return userGuild;
+	}
+
+	return nullptr;
+}
+
+//The rank this player holds in their Guild, if any.
+GuildRank *GuildUtil::getActiveGuildRankByUserId(int userId) const
+{
+	Guild *guild = getActiveGuildByUserId(userId);
+
+	if(guild == nullptr)
+		return nullptr;
+
+	UserGuild *userGuild = getActiveUserGuild(guild->getId(), userId);
+
+	if(userGuild == nullptr || !userGuild->getGuildRankId())
+		return nullptr;
+
+	GuildRank *guildRank = getGuildRank(userGuild->getGuildRankId().value());
+
+	return guildRank != nullptr && guildRank->getStatus() == GuildRankStatus::active ? guildRank : nullptr;
+}
+
+void GuildUtil::setUserGuildRank(sql::Connection connection, int userGuildId, const std::optional<int> &guildRankId)
+{
+	auto userGuild = getUserGuild(userGuildId);
+
+	if(userGuild == nullptr)
+		return;
+
+	userGuild->setGuildRankId(guildRankId);
 
 	putUserGuild(connection, userGuild);
 }
 
-void GuildUtil::addCharacterToGuild(sql::Connection connection, int guildId, int userId, bool announceToPlayer)
+//Send a line to a player if they are in the game. Players who are away see the outcome in the Guild menus.
+void GuildUtil::notifyUser(int userId, const std::string &message) const
+{
+	Character *target = CharacterUtil::getOnlineCharacterById(userId);
+
+	if(target == nullptr)
+		return;
+
+	target->send("%s%s%s%s\r\n",
+		COLOR_BOLD(target, CL_NORMAL),
+		COLOR_GREEN(target, CL_NORMAL),
+		message.c_str(),
+		COLOR_NORMAL(target, CL_NORMAL)
+	);
+}
+
+//Send a line to every member in the game whose rank carries the given privilege.
+void GuildUtil::notifyGuildMembersWithPrivilege(int guildId, GuildPrivilege *guildPrivilege, const std::string &message) const
+{
+	for(auto userGuild : getActiveUserGuildsByGuildId(guildId))
+	{
+		if(hasPrivilege(guildId, userGuild->getUserId(), guildPrivilege))
+			notifyUser(userGuild->getUserId(), message);
+	}
+}
+
+UserGuild *GuildUtil::addCharacterToGuild(sql::Connection connection, int guildId, int userId, bool announceToPlayer)
 {
 	UserGuild *userGuild = new UserGuild();
 
@@ -423,6 +703,8 @@ void GuildUtil::addCharacterToGuild(sql::Connection connection, int guildId, int
 			);
 		}
 	}
+
+	return userGuild;
 }
 
 std::vector<GuildApplication *> GuildUtil::getGuildApplicationsRequiringReview() const
@@ -579,7 +861,7 @@ GuildApplicationSignature *GuildUtil::submitGuildApplicationSignature(sql::Conne
 	signature->setUserId(userId);
 	signature->setStatusChangedByUserId(userId);
 	signature->setCreatedDatetime(DateTime());
-	signature->setStatusLastModifiedDatetime(signature->getStatusLastModifiedDatetime());
+	signature->setStatusLastModifiedDatetime(signature->getCreatedDatetime());
 	signature->setGuildApplicationId(guildApplicationId);
 	signature->setStatus(GuildApplicationSignatureStatus::pending);
 
@@ -690,20 +972,36 @@ GuildJoinApplication *GuildUtil::getGuildJoinApplication(int guildJoinApplicatio
 
 std::vector<GuildJoinApplication *> GuildUtil::getGuildJoinApplications(const std::optional<int> &userId, const std::optional<int> &guildId, const std::vector<GuildJoinApplicationStatus *> &statuses)
 {
+	std::vector<GuildJoinApplication *> candidates;
 	std::vector<GuildJoinApplication *> guildJoinApplications;
 
-	if(userId && userIdToGuildJoinApplicationsMap[userId.value()] != nullptr)
-		guildJoinApplications =  *(userIdToGuildJoinApplicationsMap[userId.value()]);
-	else if(guildId && guildJoinApplications.empty() && guildIdToGuildJoinApplicationsMap[guildId.value()] != nullptr)
-		guildJoinApplications = *(guildIdToGuildJoinApplicationsMap[guildId.value()]);
-
-	if(!statuses.empty())
+	if(userId)
 	{
-		auto iter = std::remove_if(guildJoinApplications.begin(), guildJoinApplications.end(), [=](GuildJoinApplication *a) {
-			return std::find(statuses.begin(), statuses.end(), a->getStatus()) == statuses.end();
-		});
+		auto iter = userIdToGuildJoinApplicationsMap.find(userId.value());
 
-		guildJoinApplications.erase(iter, guildJoinApplications.end());
+		if(iter != userIdToGuildJoinApplicationsMap.end() && iter->second != nullptr)
+			candidates = *(iter->second);
+	}
+	else if(guildId)
+	{
+		auto iter = guildIdToGuildJoinApplicationsMap.find(guildId.value());
+
+		if(iter != guildIdToGuildJoinApplicationsMap.end() && iter->second != nullptr)
+			candidates = *(iter->second);
+	}
+	else
+	{
+		candidates = MiscUtil::mapValuesToVector(guildJoinApplicationMap);
+	}
+
+	for(auto application : candidates)
+	{
+		if(guildId && application->getGuildId() != guildId.value())
+			continue;
+		if(!statuses.empty() && std::find(statuses.begin(), statuses.end(), application->getStatus()) == statuses.end())
+			continue;
+
+		guildJoinApplications.push_back(application);
 	}
 
 	return guildJoinApplications;
@@ -730,9 +1028,59 @@ GuildJoinApplication *GuildUtil::submitGuildJoinApplication(sql::Connection conn
 	MiscUtil::pushToVectorMap(this->userIdToGuildJoinApplicationsMap, application->getUserId(), application);
 	MiscUtil::pushToVectorMap(this->guildIdToGuildJoinApplicationsMap, application->getGuildId(), application);
 
-	//TODO: Send notifications out.
+	PlayerIndex *applicantPlayerIndex = CharacterUtil::getPlayerIndexByUserId(userId);
+
+	notifyGuildMembersWithPrivilege(
+		guildId,
+		GuildPrivilege::approveNewGuildMembers,
+		(applicantPlayerIndex ? applicantPlayerIndex->name : std::string("Someone")) + " has applied to join your Guild. Use the GUILDS command to review the application."
+	);
 
 	return application;
+}
+
+//Accept an application: the applicant becomes a member.
+void GuildUtil::approveGuildJoinApplication(sql::Connection connection, int guildJoinApplicationId, int reviewedByUserId, const std::optional<std::string> &messageFromGuild)
+{
+	auto application = getGuildJoinApplication(guildJoinApplicationId);
+
+	if(application == nullptr || application->getStatus() != GuildJoinApplicationStatus::reviewing)
+		return;
+
+	application->setStatus(GuildJoinApplicationStatus::approved);
+	application->setStatusLastModifiedByUserId(reviewedByUserId);
+	application->setStatusLastModifiedDatetime(DateTime());
+	application->setMessageFromGuild(messageFromGuild);
+
+	putGuildJoinApplication(connection, application);
+
+	addCharacterToGuild(connection, application->getGuildId(), application->getUserId(), true);
+
+	if(messageFromGuild)
+		notifyUser(application->getUserId(), std::string("Message from the Guild: ") + messageFromGuild.value());
+}
+
+void GuildUtil::denyGuildJoinApplication(sql::Connection connection, int guildJoinApplicationId, int reviewedByUserId, const std::optional<std::string> &messageFromGuild)
+{
+	auto application = getGuildJoinApplication(guildJoinApplicationId);
+
+	if(application == nullptr || application->getStatus() != GuildJoinApplicationStatus::reviewing)
+		return;
+
+	application->setStatus(GuildJoinApplicationStatus::denied);
+	application->setStatusLastModifiedByUserId(reviewedByUserId);
+	application->setStatusLastModifiedDatetime(DateTime());
+	application->setMessageFromGuild(messageFromGuild);
+
+	putGuildJoinApplication(connection, application);
+
+	Guild *guild = getGuild(application->getGuildId());
+
+	notifyUser(
+		application->getUserId(),
+		std::string("Your application to join the Guild `") + (guild ? guild->getName() : std::string("<Unknown>")) + "` has been denied."
+			+ (messageFromGuild ? std::string(" Message from the Guild: ") + messageFromGuild.value() : std::string())
+	);
 }
 
 void GuildUtil::removeGuildJoinApplication(sql::Connection connection, int removedByUserId, int guildJoinApplicationId)
@@ -748,14 +1096,65 @@ void GuildUtil::removeGuildJoinApplication(sql::Connection connection, int remov
 
 int GuildUtil::getNumberOfActiveGuildMembers(int guildId) const
 {
-	auto iter = guildIdToUserGuildsMap.find(guildId);
-
-	return iter == guildIdToUserGuildsMap.end() ? 0 : iter->second->size();
+	return (int)getActiveUserGuildsByGuildId(guildId).size();
 }
 
 void GuildUtil::guildsCommandHandler(Character *ch, char *argument, int cmd, int subcmd)
 {
 	game->getGuildEditorInterface()->setupNewInstance(ch);
+}
+
+//GTALK: speak to every member of your Guild who is in the game.
+void GuildUtil::guildTalkCommandHandler(Character *ch, char *argument, int cmd, int subcmd)
+{
+	if(ch->IsPurged() || IS_NPC(ch))
+		return;
+
+	skip_spaces(&argument);
+
+	Guild *guild = getActiveGuildByUserId(ch->player.idnum);
+
+	if(guild == nullptr)
+	{
+		ch->send("You are not a member of a Guild.\r\n");
+		return;
+	}
+	if(PLR_FLAGGED(ch, PLR_NOSHOUT))
+	{
+		ch->send("You cannot talk to your Guild!\r\n");
+		return;
+	}
+	if(ROOM_FLAGGED(ch->in_room, ROOM_SOUNDPROOF))
+	{
+		ch->send("The walls seem to absorb your words.\r\n");
+		return;
+	}
+	if(!*argument)
+	{
+		ch->send("What do you want to tell your Guild?\r\n");
+		return;
+	}
+
+	for(auto userGuild : getActiveUserGuildsByGuildId(guild->getId()))
+	{
+		Character *member = CharacterUtil::getOnlineCharacterById(userGuild->getUserId());
+
+		if(member == nullptr || member == ch || member->desc == nullptr)
+			continue;
+		if(AFF_FLAGGED(member, AFF_DEAF) && GET_LEVEL(member) <= LVL_IMMORT)
+			continue;
+
+		member->send("%s%s tells the Guild, '%s'%s\r\n",
+			COLOR_CYAN(member, CL_NORMAL),
+			GET_NAME(ch),
+			argument,
+			COLOR_NORMAL(member, CL_NORMAL)
+		);
+	}
+
+	ch->send("%sYou tell the Guild, '%s'%s\r\n", COLOR_CYAN(ch, CL_NORMAL), argument, COLOR_NORMAL(ch, CL_NORMAL));
+
+	CommManager::GetManager().SaveComm("guild", argument, ch, ch->in_room->getVnum());
 }
 
 //Guild Ranks
@@ -772,7 +1171,7 @@ void GuildUtil::loadGuildRanksFromDatabase(sql::Connection connection)
 	{
 		auto guildRank = guildRankIter.second;
 
-		MiscUtil::pushToVectorMap(guildIdToGuildRanksMap, guildRank->getId(), guildRank);
+		MiscUtil::pushToVectorMap(guildIdToGuildRanksMap, guildRank->getGuildId(), guildRank);
 	}
 }
 
@@ -844,15 +1243,25 @@ std::vector<GuildRank *> GuildUtil::getGuildRanks(const std::optional<int> guild
 	return guildRanksFinal;
 }
 
+//Remove a rank. Members who held it are left without a rank.
 void GuildUtil::removeGuildRank(sql::Connection connection, int userId, int guildRankId)
 {
-	auto guildRank = guildRankMap[guildRankId];
+	auto guildRank = getGuildRank(guildRankId);
+
+	if(guildRank == nullptr)
+		return;
 
 	guildRank->setStatus(GuildRankStatus::removed);
 	guildRank->setStatusLastModifiedByUserId(userId);
 	guildRank->setStatusLastModifiedDatetime(DateTime());
 
 	putGuildRank(connection, guildRank);
+
+	for(auto userGuild : getActiveUserGuildsByGuildId(guildRank->getGuildId()))
+	{
+		if(userGuild->getGuildRankId() && userGuild->getGuildRankId().value() == guildRankId)
+			setUserGuildRank(connection, userGuild->getId(), std::optional<int>());
+	}
 }
 
 void GuildUtil::addGuildRank(sql::Connection connection, GuildRank *guildRank)
@@ -860,19 +1269,38 @@ void GuildUtil::addGuildRank(sql::Connection connection, GuildRank *guildRank)
 	putGuildRank(connection, guildRank);
 
 	guildRankMap[guildRank->getId()] = guildRank;
-	MiscUtil::pushToVectorMap(guildIdToGuildRanksMap, guildRank->getId(), guildRank);
+	MiscUtil::pushToVectorMap(guildIdToGuildRanksMap, guildRank->getGuildId(), guildRank);
 }
 
-void GuildUtil::applyChangesToGuildRank(sql::Connection connection, GuildRank *guildRank, const std::map<int, GuildRankRole*> &guildPrivilegeIdToGuildRankRoleMap)
+//Store a new rank, or the changes to an existing one, with exactly the given privileges.
+//The rank passed in is the caller's own copy; the stored rank is returned.
+GuildRank *GuildUtil::saveGuildRank(sql::Connection connection, const GuildRank &editedGuildRank, const std::set<int> &guildPrivilegeIds, int userId)
 {
-	//Store the guild rank.
-	if(guildRank->isNew())
+	GuildRank *guildRank;
+	DateTime referenceDatetime;
+
+	if(editedGuildRank.isNew())
+	{
+		guildRank = new GuildRank(editedGuildRank);
+
+		guildRank->setStatus(GuildRankStatus::active);
+		guildRank->setStatusLastModifiedByUserId(userId);
+		guildRank->setStatusLastModifiedDatetime(referenceDatetime);
+
 		addGuildRank(connection, guildRank);
+	}
 	else
-	{//If it's existing, we need to copy the changes over.
-		auto existingGuildRank = getGuildRank(guildRank->getId());
-		(*existingGuildRank) = guildRank;//Copy changes.
-		putGuildRank(connection, existingGuildRank);//Store in database.
+	{
+		guildRank = getGuildRank(editedGuildRank.getId());
+
+		if(guildRank == nullptr)
+			return nullptr;
+
+		guildRank->setName(editedGuildRank.getName());
+		guildRank->setStatusLastModifiedByUserId(userId);
+		guildRank->setStatusLastModifiedDatetime(referenceDatetime);
+
+		putGuildRank(connection, guildRank);
 	}
 
 	//NOTE: From here on out, we have a valid guildRank->getId()
@@ -883,35 +1311,31 @@ void GuildUtil::applyChangesToGuildRank(sql::Connection connection, GuildRank *g
 	for(auto guildPrivilegeIter = GuildPrivilege::getStartIterator();guildPrivilegeIter != GuildPrivilege::getEndIterator();++guildPrivilegeIter)
 	{
 		auto privilege = (*guildPrivilegeIter);
-		GuildRankRole *existingRole = nullptr;
-		const GuildRankRole *newRole = nullptr;
 
-		//Get the existing role, if there is any.
 		auto existingRoleIter = std::find_if(existingGuildRankRolesVector.begin(), existingGuildRankRolesVector.end(), [=](GuildRankRole *role) {
-			return role->getGuildPrivilege()->getValue() == privilege->getValue();
+			return role->getGuildPrivilege() == privilege;
 		});
 
-		if(existingRoleIter != existingGuildRankRolesVector.end())
-			existingRole = *existingRoleIter;
+		bool hasRole = existingRoleIter != existingGuildRankRolesVector.end();
+		bool wantsRole = guildPrivilegeIds.find(privilege->getValue()) != guildPrivilegeIds.end();
 
-		//Get the new role, if there is any.
-		auto newRoleIter = guildPrivilegeIdToGuildRankRoleMap.find(privilege->getValue());
-
-		if(newRoleIter != guildPrivilegeIdToGuildRankRoleMap.end())
-			newRole = newRoleIter->second;
-
-		//We only need to make a change if one exists and the other does not.
-
-		if(existingRole == nullptr && newRole != nullptr)
+		if(wantsRole && !hasRole)
 		{//A role was added.
-			
-			addGuildRankRole(connection, new GuildRankRole(*newRole));
+			auto guildRankRole = new GuildRankRole();
+
+			guildRankRole->setGuildRankId(guildRank->getId());
+			guildRankRole->setGuildPrivilege(privilege);
+
+			addGuildRankRole(connection, guildRankRole);
 		}
-		else if(newRole == nullptr && existingRole != nullptr)
-		{//A role was removed.
-			removeGuildRankRole(connection, existingRole->getId());
+		else if(!wantsRole && hasRole)
+		{//A role was removed. It is freed, so drop it from our copy of the list as well.
+			removeGuildRankRole(connection, (*existingRoleIter)->getId());
+			existingGuildRankRolesVector.erase(existingRoleIter);
 		}
 	}
+
+	return guildRank;
 }
 
 //Guild Rank Roles
@@ -927,7 +1351,7 @@ void GuildUtil::loadGuildRankRolesFromDatabase(sql::Connection connection)
 	for(auto iter : guildRankRoleMap)
 	{
 		auto guildRankRole = iter.second;
-		MiscUtil::pushToVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getId(), guildRankRole);
+		MiscUtil::pushToVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getGuildRankId(), guildRankRole);
 	}
 }
 
@@ -969,7 +1393,7 @@ void GuildUtil::addGuildRankRole(sql::Connection connection, GuildRankRole *guil
 	putGuildRankRole(connection, guildRankRole);
 
 	guildRankRoleMap[guildRankRole->getId()] = guildRankRole;
-	MiscUtil::pushToVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getId(), guildRankRole);
+	MiscUtil::pushToVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getGuildRankId(), guildRankRole);
 }
 
 void GuildUtil::removeGuildRankRole(sql::Connection connection, int guildRankRoleId)
@@ -980,22 +1404,45 @@ void GuildUtil::removeGuildRankRole(sql::Connection connection, int guildRankRol
 	{
 		auto guildRankRole = (*iter).second;
 
-		MiscUtil::popFromVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getId());
+		std::stringstream sql;
+		sql << "DELETE FROM guildRankRole WHERE id = " << guildRankRole->getId();
+		connection->sendRawQuery(sql.str());
+
+		MiscUtil::popFromVectorMap(guildRankIdToGuildRankRolesMap, guildRankRole->getGuildRankId(), guildRankRole);
+		guildRankRoleMap.erase(iter);
 
 		delete guildRankRole;
 	}
 }
 
-std::map<int, GuildRankRole*> GuildUtil::getGuildPrivilegeIdToGuildRankRoleMap(int guildRankId) const
+bool GuildUtil::guildRankHasPrivilege(int guildRankId, GuildPrivilege *guildPrivilege) const
 {
-	std::map<int, GuildRankRole*> guildPrivilegeIdToGuildRankRoleMap;
-	
-	for(auto guildRankRole : this->getGuildRankRoles(guildRankId))
+	for(auto guildRankRole : getGuildRankRoles(guildRankId))
 	{
-		guildPrivilegeIdToGuildRankRoleMap[guildRankRole->getGuildPrivilege()->getValue()] = guildRankRole;
+		if(guildRankRole->getGuildPrivilege() == guildPrivilege)
+			return true;
 	}
 
-	return guildPrivilegeIdToGuildRankRoleMap;
+	return false;
+}
+
+//True if somebody could still manage the Guild's ranks once the given member and/or rank is left out of the count.
+//Used to stop a Guild being left with nobody able to hand out ranks.
+bool GuildUtil::hasRankManagerExcluding(int guildId, const std::optional<int> &excludedUserGuildId, const std::optional<int> &excludedGuildRankId) const
+{
+	for(auto userGuild : getActiveUserGuildsByGuildId(guildId))
+	{
+		if(excludedUserGuildId && userGuild->getId() == excludedUserGuildId.value())
+			continue;
+		if(!userGuild->getGuildRankId())
+			continue;
+		if(excludedGuildRankId && userGuild->getGuildRankId().value() == excludedGuildRankId.value())
+			continue;
+		if(hasPrivilege(guildId, userGuild->getUserId(), GuildPrivilege::manageRanks))
+			return true;
+	}
+
+	return false;
 }
 
 bool GuildUtil::hasPrivilege(int guildId, int userId, GuildPrivilege *guildPrivilege) const
@@ -1012,14 +1459,13 @@ bool GuildUtil::hasPrivilege(int guildId, int userId, GuildPrivilege *guildPrivi
 	if(!userGuild->getGuildRankId())
 		return false;
 
-	//Okay, now grab all roles, checking for the one we are interested in.
-	for(auto guildRankRole : getGuildRankRoles(userGuild->getGuildRankId().value()))
-	{
-		if(guildRankRole->getGuildPrivilege() == guildPrivilege)
-			return true;
-	}
+	//The rank must still exist and belong to this Guild.
+	auto guildRank = getGuildRank(userGuild->getGuildRankId().value());
 
-	return false;
+	if(guildRank == nullptr || guildRank->getStatus() != GuildRankStatus::active || guildRank->getGuildId() != guildId)
+		return false;
+
+	return guildRankHasPrivilege(guildRank->getId(), guildPrivilege);
 }
 
 int GuildUtil::getCoppersToCreateNewGuild() const

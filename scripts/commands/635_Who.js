@@ -211,7 +211,9 @@ let script635 = function(self, actor, here, args, extra) {
 				pTitle = " "+nTitle.join("");
 			}
 			let ylw = (playerArray === immortals && !raceColor ? nrm+yel : "");
-			disp += left+ylw+rcol+pref+player.name+pTitle+nrm+norm+right+wanted+invis+idle+linkless+nrm+"\n";
+			let guildName = player.guildName;
+			let guild = ( guildName ? nrm+" <"+guildName+">" : "" );
+			disp += left+ylw+rcol+pref+player.name+pTitle+nrm+norm+guild+right+wanted+invis+idle+linkless+nrm+"\n";
 		}
 	}
 	if ( immortals.length > 0 && !hideImms ) {

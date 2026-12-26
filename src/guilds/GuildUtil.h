@@ -3,6 +3,10 @@
 
 #include <map>
 #include <vector>
+#include <set>
+#include <string>
+#include <optional>
+#include <functional>
 #include <mysql/sqlDatabase.h>
 
 class Guild;
@@ -19,6 +23,7 @@ class GuildRank;
 class GuildRankRole;
 class GuildRankStatus;
 class GuildPrivilege;
+class Character;
 
 typedef void *(commandFunction)(Character *, char *, int, int);
 
@@ -77,6 +82,9 @@ public:
 
 	GuildApplication *submitGuildApplication(sql::Connection connection, int userId, int userRace, const std::string &guildName, const std::string &guildDescription, const int coppersCharged);
 	void denyGuildApplication(sql::Connection connection, int guildApplicationId, int deniedByUserId, const std::string &deniedReason);
+	void withdrawGuildApplication(sql::Connection connection, int guildApplicationId);
+	void refundGuildApplication(sql::Connection connection, GuildApplication *guildApplication);
+	bool isGuildNameTaken(const std::string &guildName) const;
 	void approveGuildApplication(sql::Connection connection, int guildApplicationId, int approvedByUserId);
 	Guild *createGuild(sql::Connection connection, int guildApplicationId);
 	void initNewlyCreatedGuild(sql::Connection connection, int guildApplicationId, int guildId);
@@ -90,7 +98,19 @@ public:
 	std::vector<UserGuild *> getUserGuildsByUserId(int userId, const std::vector<UserGuildStatus*> userGuildStatuses = std::vector<UserGuildStatus*>()) const;
 	std::vector<UserGuild *> getActiveUserGuildsByUserId(int userId) const;
 	std::vector<UserGuild *> getActiveUserGuildsByGuildId(int guildId) const;
-	void addCharacterToGuild(sql::Connection connection, int guildId, int userId, bool announceToPlayer);
+	UserGuild *addCharacterToGuild(sql::Connection connection, int guildId, int userId, bool announceToPlayer);
+	UserGuild *getUserGuild(int userGuildId) const;
+	UserGuild *getActiveUserGuild(int guildId, int userId) const;
+	Guild *getActiveGuildByUserId(int userId) const;
+	GuildRank *getActiveGuildRankByUserId(int userId) const;
+	void setUserGuildRank(sql::Connection connection, int userGuildId, const std::optional<int> &guildRankId);
+	void endGuildMembership(sql::Connection connection, int userGuildId, UserGuildStatus *status);
+	void leaveGuild(sql::Connection connection, int userGuildId);
+	void abandonGuild(sql::Connection connection, int guildId);
+	void setGuildDescription(sql::Connection connection, int guildId, const std::string &description);
+
+	void notifyUser(int userId, const std::string &message) const;
+	void notifyGuildMembersWithPrivilege(int guildId, GuildPrivilege *guildPrivilege, const std::string &message) const;
 
 	GuildApplicationSignature *getGuildApplicationSignature(const sql::Row row) const;
 	GuildApplicationSignature *getGuildApplicationSignature(int guildApplicationSignatureId) const;
@@ -114,6 +134,8 @@ public:
 	std::vector<GuildJoinApplication *> getGuildJoinApplications(const std::optional<int> &userId, const std::optional<int> &guildId, const std::vector<GuildJoinApplicationStatus *> &statuses = std::vector<GuildJoinApplicationStatus *>());
 	GuildJoinApplication *submitGuildJoinApplication(sql::Connection connection, int userId, int guildId, const std::string &messageToGuild);
 	void removeGuildJoinApplication(sql::Connection connection, int removedByUserId, int guildJoinApplicationId);
+	void approveGuildJoinApplication(sql::Connection connection, int guildJoinApplicationId, int reviewedByUserId, const std::optional<std::string> &messageFromGuild);
+	void denyGuildJoinApplication(sql::Connection connection, int guildJoinApplicationId, int reviewedByUserId, const std::optional<std::string> &messageFromGuild);
 
 	//Guild Ranks
 	void loadGuildRanksFromDatabase(sql::Connection connection);
@@ -122,7 +144,7 @@ public:
 	GuildRank *getGuildRank(int guildRankId) const;
 	std::vector<GuildRank *> getGuildRanks(const std::optional<int> guildId, const std::vector<GuildRankStatus*> &statuses = std::vector<GuildRankStatus*>()) const;
 	void removeGuildRank(sql::Connection connection, int userId, int guildRankId);
-	void applyChangesToGuildRank(sql::Connection connection, GuildRank *guildRank, const std::map<int, GuildRankRole*> &guildPrivilegeIdToGuildRankRoleMap);
+	GuildRank *saveGuildRank(sql::Connection connection, const GuildRank &editedGuildRank, const std::set<int> &guildPrivilegeIds, int userId);
 	void addGuildRank(sql::Connection connection, GuildRank *guildRank);
 
 	//Guild Rank Roles
@@ -132,7 +154,8 @@ public:
 	std::vector<GuildRankRole *> getGuildRankRoles(std::optional<int> guildRankId) const;
 	void addGuildRankRole(sql::Connection connection, GuildRankRole *guildRankRole);
 	void removeGuildRankRole(sql::Connection connection, int guildRankRoleId);
-	std::map<int, GuildRankRole*> getGuildPrivilegeIdToGuildRankRoleMap(int guildRankId) const;
+	bool guildRankHasPrivilege(int guildRankId, GuildPrivilege *guildPrivilege) const;
+	bool hasRankManagerExcluding(int guildId, const std::optional<int> &excludedUserGuildId, const std::optional<int> &excludedGuildRankId) const;
 
 
 	bool hasPrivilege(int guildId, int userId, GuildPrivilege *guildPrivilege) const;
@@ -147,6 +170,7 @@ public:
 	int getNumberOfActiveGuildMembers(int guildId) const;
 
 	void guildsCommandHandler(Character *ch, char *argument, int cmd, int subcmd);
+	void guildTalkCommandHandler(Character *ch, char *argument, int cmd, int subcmd);
 
 	void removeUserFromGuild(sql::Connection connection, int userGuildId);
 

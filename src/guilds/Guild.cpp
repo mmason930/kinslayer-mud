@@ -49,3 +49,11 @@ void Guild::setRace(int race)
 {
 	this->race = race;
 }
+
+std::string Guild::getDescription() const {
+	return description;
+}
+
+void Guild::setDescription(const std::string &description) {
+	this->description = description;
+}

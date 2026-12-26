@@ -11,6 +11,9 @@
 #include "../UserLogoutType.h"
 #include "../Descriptor.h"
 #include "../rooms/Room.h"
+#include "../guilds/GuildUtil.h"
+#include "../guilds/Guild.h"
+#include "../guilds/GuildRank.h"
 
 int level_exp( int level );
 
@@ -102,6 +105,33 @@ int JSCharacter::getExperienceToLevel()
 {
 	if( !real || real->IsPurged() ) return 0;
 	return real->ExperienceToLevel();
+}
+//The ID of the Guild this player belongs to, or 0 if they are in none.
+int JSCharacter::getGuildId()
+{
+	if( !real || real->IsPurged() || IS_NPC(real) ) return 0;
+
+	Guild *guild = GuildUtil::get()->getActiveGuildByUserId(real->player.idnum);
+
+	return guild ? guild->getId() : 0;
+}
+//The name of the Guild this player belongs to, or an empty string.
+flusspferd::string JSCharacter::getGuildName()
+{
+	if( !real || real->IsPurged() || IS_NPC(real) ) return "";
+
+	Guild *guild = GuildUtil::get()->getActiveGuildByUserId(real->player.idnum);
+
+	return guild ? guild->getName().c_str() : "";
+}
+//The name of the rank this player holds in their Guild, or an empty string.
+flusspferd::string JSCharacter::getGuildRankName()
+{
+	if( !real || real->IsPurged() || IS_NPC(real) ) return "";
+
+	GuildRank *guildRank = GuildUtil::get()->getActiveGuildRankByUserId(real->player.idnum);
+
+	return guildRank ? guildRank->getName().c_str() : "";
 }
 int JSCharacter::getLegend()
 {

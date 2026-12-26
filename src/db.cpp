@@ -575,6 +575,8 @@ void boot_db(void)
 	GuildUtil::get()->loadGuildApplicationSignaturesFromDatabase(game->getConnection());
 	GuildUtil::get()->loadUserGuildsFromDatabase(game->getConnection());
 	GuildUtil::get()->loadGuildJoinApplicationsFromDatabase(game->getConnection());
+	GuildUtil::get()->loadGuildRanksFromDatabase(game->getConnection());
+	GuildUtil::get()->loadGuildRankRolesFromDatabase(game->getConnection());
 
 	Log("Loading OpenAIUtil.");
 	OpenAIUtil::get().loadClient(game->getOpenAIApiKey());

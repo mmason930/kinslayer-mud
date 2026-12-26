@@ -47,6 +47,7 @@
 
 #include "guilds/GuildUtil.h"
 #include "guilds/Guild.h"
+#include "guilds/GuildRank.h"
 #include "TextTableBuilder.h"
 
 #include "test/TestUtil.h"
@@ -3676,6 +3677,21 @@ void do_stat_character(Character * ch, Character * k)
              COLOR_GREEN(ch, CL_NORMAL), (int)k->points.strain, COLOR_NORMAL(ch, CL_NORMAL),
 	         COLOR_GREEN(ch, CL_NORMAL), (int)k->points.taint, COLOR_NORMAL(ch, CL_NORMAL),
 	         COLOR_GREEN(ch, CL_NORMAL), k->dizzy_time, COLOR_NORMAL(ch, CL_NORMAL));
+	if(!IS_NPC(k))
+	{
+		Guild *guild = GuildUtil::get()->getActiveGuildByUserId(k->player.idnum);
+
+		if(guild != nullptr)
+		{
+			GuildRank *guildRank = GuildUtil::get()->getActiveGuildRankByUserId(k->player.idnum);
+
+			ch->send("Guild [%s%s%s] (#%d), Rank [%s%s%s]\r\n",
+				COLOR_GREEN(ch, CL_NORMAL), guild->getName().c_str(), COLOR_NORMAL(ch, CL_NORMAL),
+				guild->getId(),
+				COLOR_GREEN(ch, CL_NORMAL), guildRank ? guildRank->getName().c_str() : "<No Rank>", COLOR_NORMAL(ch, CL_NORMAL));
+		}
+	}
+
 	/*
 	 *	This section of the code will list the clans to the immortal doing the statfind. -Galnor
 	 */
@@ -6294,6 +6310,7 @@ CommandHandler do_wshow = DEFINE_COMMAND
 				->put("Name")
 				->put("Created Datetime")
 				->put("Created By")
+				->put("Members")
 				->put("Status");
 
 			for(auto iter = guildMap.begin();iter != guildMap.end();++iter)
@@ -6308,6 +6325,7 @@ CommandHandler do_wshow = DEFINE_COMMAND
 					->put(guild->getName())
 					->put(MiscUtil::formatDateYYYYdmmdddHHcMMcSS(guild->getCreatedDatetime()))
 					->put(createdByUserName)
+					->put(GuildUtil::get()->getNumberOfActiveGuildMembers(guild->getId()))
 					->put(guild->getStatus()->getStandardName());
 			}
 

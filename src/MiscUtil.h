@@ -5,6 +5,7 @@
 #include <vector>
 #include <map>
 #include <sstream>
+#include <algorithm>
 #include <format>
 #include <boost/uuid/uuid_io.hpp>
 #include "DateTime.h"
@@ -110,17 +111,15 @@ public:
 	}
 
 	template<typename KeyType, typename ValueType>
-	static void popFromVectorMap(std::map<KeyType, std::vector<ValueType> *> map, const KeyType &key)
+	static void popFromVectorMap(std::map<KeyType, std::vector<ValueType> *> &map, const KeyType &key, const ValueType &value)
 	{
 		auto vectorIter = map.find(key);
 
-		if(vectorIter != map.end())
+		if(vectorIter != map.end() && vectorIter->second != nullptr)
 		{
 			std::vector<ValueType> *vectorPointer = vectorIter->second;
-			
-			//typename std::vector<ValueType>::iterator objectIter = std::find_if(vectorPointer->begin(), vectorPointer->end(), keyRetrievalFunction);
 
-			typename std::vector<ValueType>::iterator objectIter;
+			typename std::vector<ValueType>::iterator objectIter = std::find(vectorPointer->begin(), vectorPointer->end(), value);
 
 			if(objectIter != vectorPointer->end())
 			{

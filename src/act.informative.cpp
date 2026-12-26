@@ -23,6 +23,9 @@
 #include "rooms/Room.h"
 #include "Game.h"
 #include "TextTableBuilder.h"
+#include "guilds/GuildUtil.h"
+#include "guilds/Guild.h"
+#include "guilds/GuildRank.h"
 
 #include "js/js.h"
 #include "rooms/RoomSector.h"
@@ -2068,6 +2071,24 @@ CommandHandler do_stat = DEFINE_COMMAND
 	         COLOR_CYAN(ch, CL_COMPLETE), ch->Parry()  , COLOR_NORMAL(ch, CL_COMPLETE));
 
 	ch->ListWarrants();
+
+	if(!IS_NPC(ch))
+	{
+		Guild *guild = GuildUtil::get()->getActiveGuildByUserId(ch->player.idnum);
+
+		if(guild != nullptr)
+		{
+			GuildRank *guildRank = GuildUtil::get()->getActiveGuildRankByUserId(ch->player.idnum);
+
+			if(guildRank != nullptr)
+				ch->send("You are a member of the Guild %s%s%s, with the rank of %s%s%s.\r\n",
+					COLOR_CYAN(ch, CL_COMPLETE), guild->getName().c_str(), COLOR_NORMAL(ch, CL_COMPLETE),
+					COLOR_CYAN(ch, CL_COMPLETE), guildRank->getName().c_str(), COLOR_NORMAL(ch, CL_COMPLETE));
+			else
+				ch->send("You are a member of the Guild %s%s%s.\r\n",
+					COLOR_CYAN(ch, CL_COMPLETE), guild->getName().c_str(), COLOR_NORMAL(ch, CL_COMPLETE));
+		}
+	}
 
 	if(PRF_FLAGGED(ch, PRF_STATTED))
 	{

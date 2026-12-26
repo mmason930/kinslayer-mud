@@ -15,6 +15,7 @@ public:
 	static GuildPrivilege *approveNewGuildMembers;
 	static GuildPrivilege *removeGuildMembers;
 	static GuildPrivilege *manageRanks;
+	static GuildPrivilege *manageGuild;
 };
 
 #endif

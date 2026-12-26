@@ -19,6 +19,8 @@ protected:
 	int statusLastModifiedByUserId;
 public:
 
+	GuildRank() : DataObjectWithIntId(), guildId(-1), status(nullptr), statusLastModifiedByUserId(-1) {}
+
 	int getGuildId() const;
 	void setGuildId(int guildId);
 
